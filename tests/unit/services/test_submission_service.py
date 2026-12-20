@@ -5,12 +5,14 @@ from __future__ import annotations
 from unittest.mock import MagicMock, call, patch
 
 import pytest
+from lxml import etree
 
 from broker.enums import AttemptMode, EntitySubmissionStatus, EntityType, SubmissionMode
 from broker.errors import PrerequisiteMissingError
 from broker.models.attempt import AttemptState, EntitySubmissionState
 from broker.models.ena import ENAAccessions, ENASubmissionResult
 from broker.services.submission_service import SubmissionService
+from broker.services.transform_service import TransformService
 
 
 # ---------------------------------------------------------------------------
@@ -405,3 +407,107 @@ def test_hold_not_passed_for_experiment():
     svc.submit_entity(entity, attempt)
 
     mocks["transform"].build_submission_xml.assert_called_with(hold_until_date=None)
+
+
+# ---------------------------------------------------------------------------
+# Records ENA already has
+# ---------------------------------------------------------------------------
+
+BIOSAMPLE = "SAMEA132709301"
+
+
+def already_exists(alias: str, accession: str) -> str:
+    """ENA's message, as its test server returned it on 2026-12-20."""
+    return (
+        f'In sample, alias: "{alias}". The object being added already exists in the '
+        f'submission account with accession: "{accession}".'
+    )
+
+
+def submit_to_ena_that_has(entity, message, modify_result=None):
+    """Submit with the real TransformService; return the (submission, entity) XML pairs sent."""
+    ena = MagicMock()
+    send = getattr(ena, f"submit_{entity.entity_type}")
+    send.side_effect = [failure_result(entity.entity_id, message), modify_result]
+    service = SubmissionService(
+        ena_client=ena,
+        transform_service=TransformService(webin_account="Webin-1"),
+        prerequisite_validator=MagicMock(),
+        receipt_parser=MagicMock(),
+        state_store=MagicMock(),
+        receipt_store=MagicMock(),
+    )
+    attempt = make_attempt(hold_until_date="2028-01-01")
+    attempt.entities[entity.entity_type].append(entity)
+    service.submit_entity(entity, attempt)
+    return [c.args[1:] for c in send.call_args_list]
+
+
+def test_a_record_ena_already_has_is_updated():
+    entity = make_sample_entity()
+    modified = success_result("s1", "ERS1")
+    modified.accessions.biosample_accession = BIOSAMPLE
+
+    sent = submit_to_ena_that_has(entity, already_exists("broker-sample-s1", "ERS1"), modified)
+
+    (add, _), (modify, sample_xml) = sent
+    assert "<ADD/>" in add
+    assert "<MODIFY/>" in modify
+    assert "HOLD" not in modify
+    sample = etree.fromstring(sample_xml.encode()).find("SAMPLE")
+    assert sample.get("accession") == "ERS1"
+    assert sample.findtext("TITLE") == "Sample title"
+    assert entity.status == EntitySubmissionStatus.SUCCEEDED
+    assert (entity.ena_accession, entity.biosample_accession) == ("ERS1", BIOSAMPLE)
+    assert entity.error_message is None
+
+
+def test_a_project_ena_already_has_is_updated():
+    entity = make_project_entity()
+    message = already_exists("broker-project-p1", "PRJEB1").replace("In sample", "In project")
+
+    sent = submit_to_ena_that_has(entity, message, success_result())
+
+    project = etree.fromstring(sent[1][1].encode()).find("PROJECT")
+    assert project.get("accession") == "PRJEB1"
+    assert entity.status == EntitySubmissionStatus.SUCCEEDED
+
+
+def test_an_update_keeps_the_tolid():
+    entity = make_sample_entity()
+    entity.raw_payload["tolid"] = "mHomSap1"
+
+    sent = submit_to_ena_that_has(
+        entity, already_exists("broker-sample-s1", "ERS1"), success_result("s1", "ERS1")
+    )
+
+    attributes = {
+        a.findtext("TAG"): a.findtext("VALUE")
+        for a in etree.fromstring(sent[1][1].encode()).iter("SAMPLE_ATTRIBUTE")
+    }
+    assert attributes["tolid"] == "mHomSap1"
+
+
+def test_a_refused_update_is_a_failure():
+    entity = make_sample_entity()
+
+    submit_to_ena_that_has(
+        entity,
+        already_exists("broker-sample-s1", "ERS1"),
+        failure_result("s1", "Invalid country"),
+    )
+
+    assert entity.status == EntitySubmissionStatus.FAILED
+    assert entity.error_message == "Invalid country"
+
+
+@pytest.mark.parametrize(
+    "message", ["Invalid country", already_exists("broker-sample-another", "ERS9")]
+)
+def test_other_refusals_are_not_updates(message):
+    entity = make_sample_entity()
+
+    sent = submit_to_ena_that_has(entity, message)
+
+    assert len(sent) == 1
+    assert entity.status == EntitySubmissionStatus.FAILED

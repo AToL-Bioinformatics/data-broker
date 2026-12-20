@@ -244,6 +244,12 @@ class TransformService:
             etree.SubElement(hold_action, "HOLD", HoldUntilDate=hold_until_date)
         return self._to_string(submission)
 
+    def with_accession(self, entity_xml: str, accession: str) -> str:
+        """Set the accession of the one entity in a *_SET XML, for a MODIFY submission."""
+        root = etree.fromstring(entity_xml.encode("utf-8"))
+        root[0].set("accession", accession)
+        return self._to_string(root)
+
     # ------------------------------------------------------------------
     # Internal helpers
     # ------------------------------------------------------------------
@@ -352,8 +358,8 @@ class TransformService:
     def _alias(entity_type: str, entity_id: str) -> str:
         """Generate an ENA alias from entity type + id.
 
-        ENA uses the alias for idempotent resubmission — the same alias
-        submitted twice returns the same accession rather than creating a duplicate.
+        An alias is unique within the Webin account: ENA refuses a second ADD
+        with it, and the error gives the existing record's accession.
         """
         return f"broker-{entity_type}-{entity_id}"
 
