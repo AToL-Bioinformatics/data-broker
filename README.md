@@ -326,9 +326,9 @@ broker resume --attempt-id <uuid> --project-accession PRJEB12345
 broker resume --attempt-id <uuid> --prod
 ```
 
-ENA Webin is idempotent on submission alias — re-posting an entity that was
-already accepted safely returns the same accession. This is the property that
-makes crash-safe resume correct.
+Re-posting an entity that ENA had already accepted is safe: ENA refuses the
+second `ADD`, and the broker updates the existing record instead (see
+[Submission lifecycle](#submission-lifecycle-per-entity)).
 
 ---
 
@@ -700,13 +700,19 @@ Each entity goes through these steps inside
 2. Mark SUBMITTED + save       ← crash-safe checkpoint
 3. Build ENA XML               via TransformService (lxml; alias = broker-{type}-{id})
 4. POST to ENA                 → ENASubmissionResult (never raises)
+   Already registered?         → send the same data as a MODIFY
 5. Save raw receipt            to ReceiptStore
 6. Mark SUCCEEDED/FAILED       + save state
 ```
 
 If the process crashes between steps 2 and 6, `broker resume` will re-POST to
-ENA. Because ENA Webin is **idempotent on alias**, the same alias returns the
-same accession rather than creating a duplicate.
+ENA. An alias is unique within the Webin account, so ENA refuses a second `ADD`
+and its error gives the existing accession. The broker then sends the same data
+as a `MODIFY` with that accession, which ENA keeps. Records edited in Canopy
+after ENA accepted them are updated the same way.
+
+A `MODIFY` replaces the whole ENA record, so changes made directly at ENA are
+lost unless Canopy has them too.
 
 Outcome reporting back to Canopy happens after the run finishes, in the
 orchestrator / report service layer, not inside the single-entity submission
