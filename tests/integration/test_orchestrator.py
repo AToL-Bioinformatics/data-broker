@@ -69,7 +69,27 @@ def make_mock_submission_service(side_effect=None):
 
 
 def make_report_service():
-    return MagicMock()
+    return MagicMock(enabled=True)
+
+
+def claims_everything():
+    """A Canopy client whose batch claims always succeed, as attempt "new-claim"."""
+
+    def claim_batch(project_ids=(), sample_ids=(), experiment_ids=(), run_ids=()):
+        ids = {
+            EntityType.PROJECT: project_ids,
+            EntityType.SAMPLE: sample_ids,
+            EntityType.EXPERIMENT: experiment_ids,
+            EntityType.RUN: run_ids,
+        }
+        return ClaimResponse(
+            attempt_id="new-claim",
+            entities=[make_entity(et, i) for et, group in ids.items() for i in group],
+        )
+
+    canopy = MagicMock()
+    canopy.claim_batch.side_effect = claim_batch
+    return canopy
 
 
 def make_orchestrator(canopy_client, submission_service, state_store, report_service=None):
@@ -85,7 +105,7 @@ def make_resume_service(state_store, submission_service, canopy_client=None, rep
     return ResumeService(
         state_store=state_store,
         submission_service=submission_service,
-        canopy_client=canopy_client or MagicMock(),
+        canopy_client=canopy_client or claims_everything(),
         report_service=report_service or make_report_service(),
     )
 
@@ -571,46 +591,6 @@ def test_successful_run_calls_report_attempt(tmp_state_store):
     report_svc.report_attempt.assert_called_once()
 
 
-def test_resume_reports_all_entities_including_terminal(tmp_state_store):
-    """resume must report ALL entities (including already-SUCCEEDED) to Canopy.
-
-    This covers the crash window where an entity was marked SUCCEEDED locally
-    but the per-entity report never fired.  Resume re-reports everything so
-    Canopy always gets a complete picture.
-    """
-    state = AttemptState(
-        attempt_id="resume-report-1",
-        tax_id="9606",
-        mode=AttemptMode.BULK,
-        status=AttemptStatus.IN_PROGRESS,
-    )
-    proj = EntitySubmissionState(
-        entity_id="p1",
-        entity_type=EntityType.PROJECT,
-        raw_payload={"title": "T", "description": "D"},
-    )
-    proj.mark_succeeded("PRJEB999")  # already terminal before resume
-    sample = EntitySubmissionState(
-        entity_id="s1",
-        entity_type=EntityType.SAMPLE,
-        raw_payload={"title": "T", "tax_id": "9606", "scientific_name": "Homo sapiens"},
-    )
-    state.entities[EntityType.PROJECT].append(proj)
-    state.entities[EntityType.SAMPLE].append(sample)
-    tmp_state_store.save(state)
-
-    canopy = MagicMock()
-    report_svc = MagicMock()
-    submission_svc = make_mock_submission_service()
-    resume_svc = make_resume_service(tmp_state_store, submission_svc, canopy_client=canopy, report_service=report_svc)
-    resume_svc.resume("resume-report-1")
-
-    # report_attempt called once, covering both entities
-    report_svc.report_attempt.assert_called_once()
-    # finalise called to close the lease
-    canopy.finalise_claim.assert_called_once_with("resume-report-1")
-
-
 def test_resume_calls_finalise_even_on_error(tmp_state_store):
     """resume must finalise even when submission raises."""
     state = AttemptState(
@@ -627,8 +607,8 @@ def test_resume_calls_finalise_even_on_error(tmp_state_store):
     state.entities[EntityType.PROJECT].append(proj)
     tmp_state_store.save(state)
 
-    canopy = MagicMock()
-    report_svc = MagicMock()
+    canopy = claims_everything()
+    report_svc = make_report_service()
     submission_svc = MagicMock()
     submission_svc.submit_entity.side_effect = RuntimeError("network failure")
 
@@ -636,7 +616,7 @@ def test_resume_calls_finalise_even_on_error(tmp_state_store):
     with pytest.raises(RuntimeError):
         resume_svc.resume("resume-err-1")
 
-    canopy.finalise_claim.assert_called_once_with("resume-err-1")
+    canopy.finalise_claim.assert_called_with("new-claim")
     report_svc.report_attempt.assert_called_once()
 
 

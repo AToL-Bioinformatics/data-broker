@@ -160,7 +160,7 @@ def submit_ready(
             hold_until_date=hold_until,
         )
         _render_attempt(attempt)
-        if attempt.status.value in ("failed", "partial"):
+        if attempt.report_failed or attempt.status.value in ("failed", "partial"):
             raise typer.Exit(code=1)
     except BrokerError as exc:
         err_console.print(f"[ERROR] {exc}")
@@ -232,7 +232,7 @@ def submit_entity(
             hold_until_date=hold_until,
         )
         _render_attempt(attempt)
-        if attempt.status.value in ("failed", "partial"):
+        if attempt.report_failed or attempt.status.value in ("failed", "partial"):
             raise typer.Exit(code=1)
     except BrokerError as exc:
         err_console.print(f"[ERROR] {exc}")
@@ -371,7 +371,7 @@ def submit_batch(
             hold_until_date=hold_until,
         )
         _render_attempt(attempt)
-        if attempt.status.value in ("failed", "partial"):
+        if attempt.report_failed or attempt.status.value in ("failed", "partial"):
             raise typer.Exit(code=1)
     except BrokerError as exc:
         err_console.print(f"[ERROR] {exc}")
@@ -407,9 +407,10 @@ def resume(
 ) -> None:
     """Resume a previously interrupted submission attempt.
 
-    Loads persisted attempt state, skips entities already succeeded,
-    and re-submits the rest. Canopy is not re-called — payloads are
-    read from local state. The original hold-until date is preserved.
+    Claims the unfinished entities from Canopy again, then submits them with
+    Canopy's current data. Results Canopy never received are reported. If any
+    entity can't be claimed, nothing is sent to ENA. Use --prod if the original
+    run did. The original hold-until date is preserved.
     """
     from broker.errors import BrokerError
 
@@ -421,7 +422,7 @@ def resume(
         resume_svc = _build_resume_service(prod=prod)
         attempt = resume_svc.resume(attempt_id, cli_overrides=cli_overrides)
         _render_attempt(attempt)
-        if attempt.status.value in ("failed", "partial"):
+        if attempt.report_failed or attempt.status.value in ("failed", "partial"):
             raise typer.Exit(code=1)
     except BrokerError as exc:
         err_console.print(f"[ERROR] {exc}")
@@ -708,6 +709,11 @@ def _render_attempt(attempt) -> None:
 
     console.print(table)
     console.print(f"State saved to: ~/.broker/state/{attempt.attempt_id}.json")
+    if attempt.report_failed:
+        err_console.print(
+            "[ERROR] Canopy did not accept the results of this attempt. To report them again: "
+            f"broker resume --attempt-id {attempt.attempt_id} --prod"
+        )
 
 
 def _format_entity_type_label(entity) -> str:
