@@ -163,8 +163,8 @@ class CanopyClient:
     # Public API — reporting
     # ------------------------------------------------------------------
 
-    def report_outcome(self, attempt_id: str, payload: ReportBatchPayload) -> None:
-        """POST /broker/reports/{attempt_id} — fire-and-forget outcome reporting.
+    def report_outcome(self, attempt_id: str, payload: ReportBatchPayload) -> bool:
+        """POST /broker/reports/{attempt_id} — returns whether Canopy accepted the report.
 
         attempt_id is in the URL path; payload body has tax_id + results list.
         Failure is logged as a warning and not re-raised — the submission outcome
@@ -175,6 +175,7 @@ class CanopyClient:
                 f"/broker/reports/{attempt_id}",
                 json=payload.model_dump(),
             )
+            return True
         except (CanopyError, httpx.TransportError) as exc:
             logger.warning(
                 "Failed to report %d outcome(s) to Canopy for attempt %s: %s",
@@ -182,6 +183,7 @@ class CanopyClient:
                 attempt_id,
                 exc,
             )
+            return False
 
     def finalise_claim(self, attempt_id: str) -> None:
         """POST /broker/attempts/{attempt_id}/finalise — release lease for a failed attempt.

@@ -1,8 +1,8 @@
 """Report submission outcomes back to Canopy.
 
-Reporting is fire-and-forget: if the server is unavailable, a warning is logged
-but no exception is raised. The submission outcome is already persisted locally
-in the state store, so a reporting failure can be retried separately.
+Reporting never raises: if it fails, a warning is logged and the attempt's
+report_failed is set, which makes the CLI exit non-zero. The outcome is already
+persisted locally, so `broker resume` can report it again.
 
 Contract status values (the ONLY values the server accepts):
   "accepted"   — entity was accepted by ENA
@@ -42,8 +42,12 @@ class ReportService:
         self._canopy = canopy_client
         self._enabled = enabled
 
-    def report_attempt(self, attempt: AttemptState) -> None:
-        """Batch-report ALL reportable entity outcomes for an attempt.
+    @property
+    def enabled(self) -> bool:
+        return self._enabled
+
+    def report_attempt(self, attempt: AttemptState) -> bool:
+        """Batch-report the outcomes of an attempt that Canopy doesn't have yet.
 
         Collects every entity that is in SUCCEEDED, FAILED, or SUBMITTED state
         and sends them in a single POST /broker/reports/{attempt_id}.
@@ -53,22 +57,27 @@ class ReportService:
 
         This method is intended to be called from a ``finally`` block so that
         Canopy always learns the outcome regardless of whether an exception is
-        propagating.  It never raises.
+        propagating.  It never raises.  Returns False if the report failed, and
+        sets attempt.report_failed to match.
         """
+        attempt.report_failed = False
         if attempt.attempt_id is None:
-            return
+            return True
         if not self._enabled:
             logger.info(
                 "Skipping Canopy outcome report for attempt %s because broker is running in dev mode",
                 attempt.attempt_id,
             )
-            return
+            return True
 
         results: list[ReportResult] = []
+        final = []  # the reported entities whose outcome won't change
 
         for entity in attempt.all_entities_flat():
-            if entity.status not in _REPORTABLE_STATUSES:
+            if entity.status not in _REPORTABLE_STATUSES or entity.reported:
                 continue
+            if entity.status != EntitySubmissionStatus.SUBMITTED:
+                final.append(entity)
 
             contract_status = _STATUS_MAP[entity.status]
 
@@ -96,7 +105,7 @@ class ReportService:
 
         if not results:
             logger.debug("No reportable entities for attempt %s — skipping report", attempt.attempt_id)
-            return
+            return True
 
         logger.info(
             "Reporting %d outcome(s) to Canopy for attempt %s",
@@ -104,4 +113,9 @@ class ReportService:
             attempt.attempt_id,
         )
         batch = ReportBatchPayload(tax_id=attempt.tax_id, results=results)
-        self._canopy.report_outcome(attempt_id=attempt.attempt_id, payload=batch)
+        accepted = self._canopy.report_outcome(attempt_id=attempt.claim_id, payload=batch)
+        if accepted:
+            for entity in final:
+                entity.reported = True
+        attempt.report_failed = not accepted
+        return bool(accepted)

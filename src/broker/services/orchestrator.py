@@ -30,12 +30,42 @@ from broker.clients.canopy import CanopyClient
 from broker.enums import ENTITY_DEPENDENCY_ORDER, AttemptMode, AttemptStatus, EntityType, SubmissionMode
 from broker.errors import PrerequisiteMissingError
 from broker.models.attempt import AttemptState, EntitySubmissionState
-from broker.models.canopy import ClaimResponse
+from broker.models.canopy import CanopyEntity, ClaimResponse
 from broker.services.report_service import ReportService
 from broker.services.submission_service import SubmissionService
 from broker.storage.state_store import StateStore
 
 logger = logging.getLogger(__name__)
+
+
+def entity_from_claim(
+    ce: CanopyEntity, claim: ClaimResponse, tax_id: str | None
+) -> EntitySubmissionState:
+    """Translate one claimed entity into its submission state."""
+    p = ce.prerequisites
+    # tax_id / scientific_name may be returned at entity root level,
+    # claim root level, or only implied by the bulk request tax_id.
+    # Merge the best available values into raw_payload so downstream
+    # XML builders do not depend on one specific Canopy response shape.
+    raw_payload = dict(ce.payload)
+    resolved_tax_id = ce.tax_id or claim.tax_id or tax_id
+    for field, value in (("tax_id", resolved_tax_id), ("scientific_name", ce.scientific_name)):
+        if value and field not in raw_payload:
+            raw_payload[field] = value
+
+    return EntitySubmissionState(
+        entity_id=ce.id,
+        entity_type=ce.type,
+        reported=False,
+        raw_payload=raw_payload,
+        project_id=ce.project_id,
+        sample_id=ce.sample_id,
+        # Prefer required_* fields (what this entity specifically needs).
+        # Fall back to the plain resolved field in case required_* is absent.
+        project_accession=(p.required_project_accession or p.project_accession) if p else None,
+        sample_accession=(p.required_sample_accession or p.sample_accession) if p else None,
+        experiment_accession=(p.required_experiment_accession or p.experiment_accession) if p else None,
+    )
 
 
 class Orchestrator:
@@ -255,43 +285,21 @@ class Orchestrator:
             submission_mode=submission_mode,
             status=AttemptStatus.IN_PROGRESS,
             hold_until_date=hold_until_date,
+            reports_to_canopy=bool(self._report_service.enabled),
         )
         for ce in claim.entities:
-            p = ce.prerequisites
-            # tax_id / scientific_name may be returned at entity root level,
-            # claim root level, or only implied by the bulk request tax_id.
-            # Merge the best available values into raw_payload so downstream
-            # XML builders do not depend on one specific Canopy response shape.
-            raw_payload = dict(ce.payload)
-            resolved_tax_id = ce.tax_id or claim.tax_id or tax_id
-            for field, value in (("tax_id", resolved_tax_id), ("scientific_name", ce.scientific_name)):
-                if value and field not in raw_payload:
-                    raw_payload[field] = value
-
-            entity = EntitySubmissionState(
-                entity_id=ce.id,
-                entity_type=ce.type,
-                raw_payload=raw_payload,
-                project_id = ce.project_id,
-                sample_id = ce.sample_id,
-                # Prefer required_* fields (what this entity specifically needs).
-                # Fall back to the plain resolved field in case required_* is absent.
-                project_accession=(p.required_project_accession or p.project_accession) if p else None,
-                sample_accession=(p.required_sample_accession or p.sample_accession) if p else None,
-                experiment_accession=(p.required_experiment_accession or p.experiment_accession) if p else None,
-            )
-            attempt.entities[ce.type].append(entity)
+            attempt.entities[ce.type].append(entity_from_claim(ce, claim, tax_id))
         return attempt
 
     def _report_and_finalise(self, attempt: AttemptState) -> None:
         """Batch-report all entity outcomes to Canopy and release the lease.
 
         Always called in a ``finally`` block so it runs on both success and
-        failure paths.  Both inner calls are already fire-and-forget (they never
-        raise), so this method is safe to call while an exception is propagating.
+        failure paths.  Neither Canopy call raises, so this method is safe to call while an exception is propagating.
         """
         self._report_service.report_attempt(attempt)
-        self._canopy.finalise_claim(attempt.attempt_id)
+        self._state_store.save(attempt)  # what Canopy has accepted, for resume
+        self._canopy.finalise_claim(attempt.claim_id)
 
     def _run_entities(
         self,

@@ -63,8 +63,8 @@ Canopy API and submits it to the [European Nucleotide Archive
   required accessions are missing; never silently auto-submits dependencies
 - **Crash-safe state** — atomic writes after every checkpoint; safe to
   interrupt and resume at any point
-- **Resume** — re-submits non-terminal entities from persisted state without
-  re-calling Canopy
+- **Resume** — claims the unfinished entities from Canopy again, submits them,
+  and reports any results Canopy never received
 - **Canopy reporting** — enabled only in `--prod`; dev/staging runs do not
   write dummy ENA or ToLID values back to Canopy
 - **ToLID workflows** — request or poll Tree of Life IDs from Canopy-backed
@@ -312,9 +312,14 @@ Duplicate IDs across file and inline flags are de-duplicated automatically.
 
 ### `resume`
 
-Resume a previously interrupted attempt. Loads persisted state, skips entities
-that already succeeded, and re-submits the rest. Canopy is **not** re-called —
-payloads are read from the local state file.
+Resume a previously interrupted attempt. Claims the unfinished entities from
+Canopy again and submits them with Canopy's current data. Entities that already
+succeeded are not re-submitted, but their results are reported if Canopy never
+received them.
+
+Canopy must be reachable. If any entity can't be claimed, because another run
+has it or it was submitted since, resume stops before sending anything to ENA.
+Use `--prod` only if the original run did: resume refuses to mix the two.
 
 ```bash
 broker resume --attempt-id <uuid>
@@ -472,19 +477,23 @@ already exist in the payload or be supplied via CLI flags.
 
 1. Parse `--attempt-id` and any new accession override flags.
 2. Load broker settings and open the local state store.
-3. Load the saved `AttemptState` JSON from disk. Canopy is not queried again.
-4. If the attempt is already `COMPLETED`, render the saved result and exit.
+3. Load the saved `AttemptState` JSON from disk. Stop if the attempt was started
+   in the other mode (with or without `--prod`).
+4. If the attempt is already `COMPLETED` and Canopy has its results, render the
+   saved result and exit.
 5. Determine whether state fallback is allowed from the original attempt mode:
    - bulk attempts allow state fallback
    - targeted and batch attempts do not
-6. Revisit entities in canonical dependency order and skip terminal ones
-   (`SUCCEEDED`, `SKIPPED`).
-7. Re-submit every non-terminal entity through the same submission lifecycle
-   used in a normal run.
-8. In `--prod`, report all reportable entity outcomes to Canopy, including
-   entities that were already terminal before resume started. In dev/staging,
-   skip that report.
-9. Finalise the claim, recompute attempt status, save state, render results,
+6. In `--prod`, report accepted results Canopy doesn't have under the old claim,
+   in case it is still open. Then finalise the old claim.
+7. Claim the non-terminal entities again in one batch, with any accepted ones
+   that are still unreported. Stop if any can't be claimed.
+8. Re-submit every non-terminal entity, in canonical dependency order, with the
+   newly claimed data, through the same submission lifecycle used in a normal
+   run.
+9. In `--prod`, report the outcomes under the new claim. In dev/staging, skip
+   that report.
+10. Finalise the new claim, recompute attempt status, save state, render results,
    and exit non-zero on failure.
 
 ### `broker tolid request`

@@ -71,7 +71,7 @@ Design points to note:
 
 - The CLI is thin. Business logic lives in `services/`.
 - Submission state is persisted after each checkpoint.
-- Resume does not re-claim from Canopy; it reuses the saved raw payloads.
+- Resume claims the unfinished entities from Canopy again and submits their current data.
 - ENA submission failures are returned as results, not raised, so state can still be saved.
 - Reporting to Canopy happens after the run in a `finally` path.
 

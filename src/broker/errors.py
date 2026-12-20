@@ -73,6 +73,10 @@ class AttemptNotFoundError(BrokerError):
         super().__init__(f"No saved attempt found with ID: {attempt_id}")
 
 
+class ResumeError(BrokerError):
+    """An attempt can't be resumed. Raised before anything is sent to ENA."""
+
+
 class ConfigurationError(BrokerError):
     """Required configuration (env vars, credentials) is missing or invalid."""
 

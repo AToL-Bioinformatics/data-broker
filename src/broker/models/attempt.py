@@ -5,8 +5,10 @@ One JSON file per attempt: ~/.broker/state/{attempt_id}.json
 Design notes:
 - entities is dict[EntityType, list[EntitySubmissionState]] so dependency-order
   traversal is O(1) grouping rather than a sort on every iteration.
-- raw_payload on each entity stores the Canopy claim data so that resume never
-  needs to re-claim from Canopy.
+- raw_payload on each entity stores the Canopy claim data. Resume claims the
+  unfinished entities again and replaces it with the current data.
+- attempt_id names the state file and never changes. canopy_attempt_id is the
+  Canopy claim now in use, which is a new one after each resume.
 - hold_until_date is stored at the attempt level so resume re-uses it.
 """
 
@@ -50,6 +52,10 @@ class EntitySubmissionState(BaseModel):
     tolid_request_id: str | None = None
     tolid_status: str | None = None
 
+    # Whether Canopy has accepted this entity's outcome. None in state files
+    # written before this was recorded.
+    reported: bool | None = None
+
     # Error tracking
     error_message: str | None = None
 
@@ -57,8 +63,7 @@ class EntitySubmissionState(BaseModel):
     submitted_at: datetime | None = None
     succeeded_at: datetime | None = None
 
-    # Canopy-provided raw payload; kept for transform and for crash-safe resume.
-    # This means resume never needs to re-call Canopy.
+    # Canopy-provided raw payload; kept for transform.
     raw_payload: dict[str, Any] = Field(default_factory=dict)
 
     def mark_submitted(self) -> None:
@@ -105,10 +110,24 @@ class AttemptState(BaseModel):
     # Applied to project and sample SUBMISSION XML only.
     hold_until_date: str | None = None
 
+    # The Canopy claim in use, if resume has replaced the original one.
+    canopy_attempt_id: str | None = None
+
+    # Whether outcomes go to Canopy (--prod). None in older state files.
+    reports_to_canopy: bool | None = None
+
+    # True if Canopy did not accept the last report.
+    report_failed: bool = False
+
     # Entities grouped by type; traversal order defined by ENTITY_DEPENDENCY_ORDER.
     entities: dict[EntityType, list[EntitySubmissionState]] = Field(
         default_factory=lambda: {et: [] for et in EntityType}
     )
+
+    @property
+    def claim_id(self) -> str:
+        """The Canopy attempt ID to report against and finalise."""
+        return self.canopy_attempt_id or self.attempt_id
 
     def get_entity(
         self, entity_type: EntityType, entity_id: str

@@ -69,7 +69,8 @@ ENA rejection:
 Canopy did not get the result:
 
 - local state and receipt are the source of truth for what the broker actually did
-- check whether reporting/finalisation failed after ENA submission
+- check whether reporting/finalisation failed after ENA submission; the command exits non-zero if it did
+- rerun `broker resume --attempt-id <attempt-id> --prod` to report the results again
 
 ## Some relevant resources
 
