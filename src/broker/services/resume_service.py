@@ -17,8 +17,8 @@ The state file keeps its original attempt ID.  hold_until_date is preserved.
 
 The SUBMITTED state (a crash-safety checkpoint) is treated as non-terminal —
 meaning if the process died between writing SUBMITTED and receiving the ENA
-response, resume will re-POST. ENA alias idempotency guarantees the same
-alias returns the same accession rather than creating a duplicate.
+response, resume will re-POST. An alias is unique within the Webin account, so
+this can't create a duplicate.
 """
 
 from __future__ import annotations
