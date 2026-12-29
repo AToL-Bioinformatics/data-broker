@@ -220,10 +220,17 @@ class ToLIDService:
         )
 
     def _update_ena(self, item: ToLIDWorkItem, tolid: str) -> bool:
+        # ENA refuses a SAMEA here ("Invalid accession number format"), and specimen_id can be one.
+        ena_accession = item.ena_accession or item.specimen_id
+        if not ena_accession.startswith("ERS"):
+            raise BrokerError(
+                f"ENA not updated: Canopy gave no ERS accession for sample '{item.sample_id}', "
+                f"only {ena_accession}"
+            )
         payload = self._load_sample_payload(item)
         sample_xml = self._transform.to_sample_modify_xml(
             payload=payload,
-            ena_accession=item.specimen_id,
+            ena_accession=ena_accession,
             tolid=tolid,
         )
         submission_xml = self._transform.build_submission_xml(action="MODIFY")

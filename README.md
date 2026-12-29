@@ -357,6 +357,11 @@ enabled and a ToLID is assigned, the broker also attempts an ENA `MODIFY`
 submission to add the `tolid` sample attribute. In `--prod`, the ToLID is still
 reported back to Canopy even if ENA `MODIFY` fails.
 
+The ToLID service gets the accession Canopy gives as `specimen_id`, which can be a
+BioSample accession (`SAMEA`). The `MODIFY` uses the sample's `ERS`
+(`ena_accession`), because ENA refuses a `SAMEA` there. If Canopy has no `ERS`,
+the broker skips the `MODIFY` and says so in the result.
+
 **All flags:**
 
 | Flag                             | Description                                                            |
