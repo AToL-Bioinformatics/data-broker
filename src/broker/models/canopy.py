@@ -183,7 +183,8 @@ class ReportBatchPayload(BaseModel):
 
 class ToLIDWorkItem(BaseModel):
     sample_id: str
-    specimen_id: str
+    specimen_id: str  # what identifies the specimen to the ToLID service: an ERS or a SAMEA
+    ena_accession: str | None = None  # its ERS, for a MODIFY; older Canopy versions don't send it
     tax_id: str | int = Field(validation_alias=AliasChoices("tax_id", "taxon_id"))
     scientific_name: str | None = None
     status: ToLIDStatus

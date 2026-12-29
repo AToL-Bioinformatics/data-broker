@@ -119,7 +119,7 @@ Prerequisite resolution order:
 
 - ToLID work is separate from the main submission lifecycle.
 - Canopy is the source of truth for ToLID rows, tracks any TOLID requests which need to be resolved.
-- `--update-ena` sends an ENA `MODIFY` only after a ToLID is assigned.
+- `--update-ena` sends an ENA `MODIFY` only after a ToLID is assigned. It uses the sample's `ERS`, since ENA refuses a `SAMEA`.
 
 Operator-facing examples and checks live in [runbook.md](runbook.md).
 

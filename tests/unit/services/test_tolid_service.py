@@ -214,3 +214,37 @@ def test_process_sample_accession_synthesises_title_for_ena_modify_when_missing(
     assert result.ena_updated is True
     modify_payload = mocks["transform"].to_sample_modify_xml.call_args.kwargs["payload"]
     assert modify_payload.data["title"] == "Specimen ERS123 for Homo sapiens"
+
+
+def _assign_with_ena_update(**item_fields):
+    service, mocks = make_service()
+    mocks["canopy"].get_tolid_by_specimen_accession.return_value = make_item(**item_fields)
+    mocks["tolid"].request_tolid.return_value = ToLIDLookupResult(
+        status="assigned", tolid="mMacGis1"
+    )
+    mocks["ena"].submit_sample.return_value = MagicMock(success=True, error_message=None)
+    return service.process_sample_accession("ERS123", update_ena=True), mocks
+
+
+def test_ena_update_uses_the_ers_when_the_tolid_service_gets_a_samea():
+    result, mocks = _assign_with_ena_update(specimen_id="SAMEA999", ena_accession="ERS123")
+
+    assert result.ena_updated is True
+    assert mocks["tolid"].request_tolid.call_args.kwargs["specimen_id"] == "SAMEA999"
+    assert mocks["transform"].to_sample_modify_xml.call_args.kwargs["ena_accession"] == "ERS123"
+
+
+def test_ena_update_uses_specimen_id_when_canopy_does_not_send_ena_accession():
+    result, mocks = _assign_with_ena_update(specimen_id="ERS123")
+
+    assert result.ena_updated is True
+    assert mocks["transform"].to_sample_modify_xml.call_args.kwargs["ena_accession"] == "ERS123"
+
+
+def test_no_ena_update_without_an_ers_but_the_tolid_is_still_reported():
+    result, mocks = _assign_with_ena_update(specimen_id="SAMEA999")
+
+    assert result.ena_updated is False
+    assert "no ERS accession" in result.note
+    mocks["ena"].submit_sample.assert_not_called()
+    assert mocks["canopy"].report_tolid.call_args.args[1].tolid == "mMacGis1"
